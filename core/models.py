@@ -41,6 +41,19 @@ PERMISSION_TYPES = {0, 1, 2, 3, PERMISSION_TRIGGER, PERMISSION_BOT_ADMIN}
 # 这两种权限插件自己也能判断，可以改为“所有人可点、插件拒绝”。
 INTERCEPTABLE_PERMISSIONS = {0, PERMISSION_TRIGGER}
 ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,48}$")
+# 通用菜单靠指令或 LLM 发送；事件菜单在绑定的 QQ 事件发生时自动发送。
+MENU_GENERAL = "general"
+MENU_EVENT = "event"
+MENU_KINDS = {MENU_GENERAL, MENU_EVENT}
+EVENT_LABELS = {
+    "bot_join": "机器人被拉进群",
+    "member_join": "成员进群",
+    "member_leave": "成员退群",
+    "friend_add": "用户加机器人好友",
+}
+# 发生在群里的事件，受“生效群”限制；加好友发生在私聊，不分群。
+GROUP_EVENTS = {"bot_join", "member_join", "member_leave"}
+MAX_EVENT_GROUPS = 100
 TRIGGER_PATTERN = re.compile(r"^/[a-zA-Z0-9_\u4e00-\u9fff-]{1,32}$")
 
 
@@ -52,11 +65,12 @@ def default_preset() -> dict[str, Any]:
     return {
         "id": "starter_menu",
         "name": "云云的快捷菜单",
-        "description": "一个可以直接修改的示例按钮组",
+        "description": "一个可以直接修改的示例菜单",
         "content": "想做什么？点下面就行。",
         "image_url": "",
         "image_width": 600,
         "image_height": 300,
+        "kind": MENU_GENERAL,
         "triggers": ["/菜单"],
         "enabled": True,
         "expose_to_llm": True,
@@ -203,7 +217,7 @@ def normalize_button(
     if action_type in {"show_preset", "callback_preset"} and not ID_PATTERN.fullmatch(
         value
     ):
-        raise ButtonValidationError("目标按钮组 ID 无效")
+        raise ButtonValidationError("目标菜单 ID 无效")
     if action_type == "callback_command":
         if value == "/" or (value.startswith("/") and value[1].isspace()):
             raise ButtonValidationError("请填写指令名称，可在空格后携带参数")
@@ -254,10 +268,10 @@ def normalize_preset(
     allow_functions: bool = True,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        raise ButtonValidationError("按钮组必须是对象")
-    preset_id = _clean_text(raw.get("id") or new_id("menu"), "按钮组 ID", maximum=48)
+        raise ButtonValidationError("菜单必须是对象")
+    preset_id = _clean_text(raw.get("id") or new_id("menu"), "菜单 ID", maximum=48)
     if not ID_PATTERN.fullmatch(preset_id):
-        raise ButtonValidationError("按钮组 ID 只能包含字母、数字、下划线和短横线")
+        raise ButtonValidationError("菜单 ID 只能包含字母、数字、下划线和短横线")
     image_url = _clean_text(raw.get("image_url"), "图片 URL", maximum=1000)
     if is_local_url(image_url):
         try:
@@ -290,9 +304,9 @@ def normalize_preset(
             raise ButtonValidationError(f"自定义指令与插件内置指令冲突：{trigger}")
     rows = raw.get("rows")
     if not isinstance(rows, list) or not rows:
-        raise ButtonValidationError("按钮组至少需要一行按钮")
+        raise ButtonValidationError("菜单至少需要一行按钮")
     if len(rows) > max_rows:
-        raise ButtonValidationError(f"按钮组最多允许 {max_rows} 行")
+        raise ButtonValidationError(f"菜单最多允许 {max_rows} 行")
 
     clean_rows: list[list[dict[str, Any]]] = []
     seen_button_ids: set[str] = set()
@@ -314,19 +328,79 @@ def normalize_preset(
             clean_row.append(button)
         clean_rows.append(clean_row)
 
+    # 旧数据没有类型字段，一律视为通用菜单。
+    kind = str(raw.get("kind") or MENU_GENERAL)
+    if kind not in MENU_KINDS:
+        raise ButtonValidationError("菜单类型无效")
+    events: list[str] = []
+    event_groups: list[str] = []
+    expose_to_llm = bool(raw.get("expose_to_llm", False))
+    if kind == MENU_EVENT:
+        events = _clean_string_list(raw.get("events"), "触发事件", len(EVENT_LABELS))
+        if not events:
+            raise ButtonValidationError("事件菜单至少需要选择一个触发事件")
+        unknown = [item for item in events if item not in EVENT_LABELS]
+        if unknown:
+            raise ButtonValidationError(f"不支持的触发事件：{unknown[0]}")
+        # 按固定顺序保存，界面勾选顺序不影响数据。
+        events = [item for item in EVENT_LABELS if item in events]
+        if GROUP_EVENTS.intersection(events):
+            event_groups = _clean_string_list(
+                raw.get("event_groups"), "生效群", MAX_EVENT_GROUPS
+            )
+        # 事件菜单自动发送，不响应自定义指令，也不交给 LLM。
+        triggers = []
+        expose_to_llm = False
+
     return {
         "id": preset_id,
-        "name": _clean_text(raw.get("name"), "按钮组名称", maximum=64, required=True),
-        "description": _clean_text(raw.get("description"), "按钮组说明", maximum=240),
+        "name": _clean_text(raw.get("name"), "菜单名称", maximum=64, required=True),
+        "description": _clean_text(raw.get("description"), "菜单说明", maximum=240),
         "content": _clean_text(raw.get("content"), "消息正文", maximum=2000),
         "image_url": image_url,
         "image_width": image_width,
         "image_height": image_height,
+        "kind": kind,
         "triggers": triggers,
+        "events": events,
+        "event_groups": event_groups,
         "enabled": bool(raw.get("enabled", True)),
-        "expose_to_llm": bool(raw.get("expose_to_llm", False)),
+        "expose_to_llm": expose_to_llm,
         "rows": clean_rows,
     }
+
+
+def event_slots(preset: dict[str, Any]) -> set[tuple[str, str]]:
+    """事件菜单占用的（事件, 群）位置；群为空字符串表示“所有群”。"""
+    if preset.get("kind") != MENU_EVENT or not preset.get("enabled"):
+        return set()
+    slots = set()
+    for event in preset["events"]:
+        if event in GROUP_EVENTS and preset["event_groups"]:
+            slots.update((event, group) for group in preset["event_groups"])
+        else:
+            slots.add((event, ""))
+    return slots
+
+
+def find_event_conflict(presets: list[dict[str, Any]]) -> str:
+    """同一事件在同一层级（所有群 / 某个指定群）只能有一份启用的事件菜单。"""
+    owners: dict[tuple[str, str], dict[str, Any]] = {}
+    for preset in presets:
+        for slot in sorted(event_slots(preset)):
+            other = owners.get(slot)
+            if other is None:
+                owners[slot] = preset
+                continue
+            event, group = slot
+            scope = f"群 {group}" if group else (
+                "所有群" if event in GROUP_EVENTS else "私聊"
+            )
+            return (
+                f"“{preset['name']}”与“{other['name']}”都在{scope}绑定了"
+                f"“{EVENT_LABELS[event]}”，请停用其中一个或改成不同的生效群"
+            )
+    return ""
 
 
 def clone_preset(preset: dict[str, Any]) -> dict[str, Any]:
@@ -334,6 +408,9 @@ def clone_preset(preset: dict[str, Any]) -> dict[str, Any]:
     cloned["id"] = new_id("menu")
     cloned["name"] = f"{cloned['name'][:59]} - 副本"
     cloned["triggers"] = []
+    if cloned.get("kind") == MENU_EVENT:
+        # 副本与原菜单绑定的事件相同，先停用，避免直接冲突。
+        cloned["enabled"] = False
     for row in cloned["rows"]:
         for button in row:
             button["id"] = new_id("btn")

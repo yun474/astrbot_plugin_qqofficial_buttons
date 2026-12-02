@@ -34,6 +34,7 @@ from .core.bots import BotRegistry
 from .core.bots_web import BotsWebApi
 from .core.callbacks import QQOfficialCallbackHandler
 from .core.commands import LLM_COMMAND, LLM_MENTION_EXTRA, LLM_TASK_EXTRA
+from .core.events import EventMenuDispatcher, install_class_parsers
 from .core.deny import (
     DEFAULT_DENY_REPLY,
     DenyCooldown,
@@ -45,6 +46,8 @@ from .core.media_web import MediaWebApi
 from .core.panels_web import PanelsWebApi
 from .core.sender_web import SenderWebApi
 from .core.models import (
+    EVENT_LABELS,
+    GROUP_EVENTS,
     PERMISSION_BOT_ADMIN,
     PERMISSION_TRIGGER,
     ButtonValidationError,
@@ -110,6 +113,9 @@ class QQOfficialButtonsPlugin(Star):
         self.panels_web = PanelsWebApi(self)
         self._trigger_handlers: list[StarHandlerMetadata] = []
         self.callbacks = QQOfficialCallbackHandler(self, logger.info)
+        # 成员进退群解析器要在 QQ 连接创建前装好，平台已运行时再逐个连接补装。
+        install_class_parsers()
+        self.events = EventMenuDispatcher(self, logger.info)
         context.add_llm_tools(QQOfficialButtonsTool(self))
         self._register_web_apis(context)
         logger.info("[QQ官Bot按钮] 插件加载完成，云云把按钮工具摆好啦。")
@@ -124,10 +130,10 @@ class QQOfficialButtonsPlugin(Star):
     def _register_web_apis(self, context: Context) -> None:
         apis = [
             ("state", self.web_state, ["GET"], "读取按钮编辑器数据"),
-            ("preset/save", self.web_save_preset, ["POST"], "保存按钮组"),
-            ("preset/delete", self.web_delete_preset, ["POST"], "删除按钮组"),
-            ("preset/duplicate", self.web_duplicate_preset, ["POST"], "复制按钮组"),
-            ("presets/import", self.web_import_presets, ["POST"], "导入按钮组"),
+            ("preset/save", self.web_save_preset, ["POST"], "保存菜单"),
+            ("preset/delete", self.web_delete_preset, ["POST"], "删除菜单"),
+            ("preset/duplicate", self.web_duplicate_preset, ["POST"], "复制菜单"),
+            ("presets/import", self.web_import_presets, ["POST"], "导入菜单"),
             *self.bots_web.routes(),
             *self.media_web.routes(),
             *self.sender_web.routes(),
@@ -142,10 +148,13 @@ class QQOfficialButtonsPlugin(Star):
         self._register_trigger_commands()
         await self._restore_trigger_permissions()
         self.callbacks.bind_available()
+        await self.events.bind_available()
 
     @filter.on_platform_loaded(priority=1000)
     async def on_platform_loaded(self) -> None:
+        # 回调绑定会按平台记录重写 intents，事件菜单需在其后补上订阅。
         self.callbacks.bind_available()
+        await self.events.bind_available()
 
     @staticmethod
     def _unique_session_id(platform_name: str, user: str, group: str) -> str:
@@ -262,7 +271,7 @@ class QQOfficialButtonsPlugin(Star):
 
                 if name in existing:
                     handler = existing.pop(name)
-                    handler.desc = f"发送按钮组：{preset['name']}"
+                    handler.desc = f"发送菜单：{preset['name']}"
                     self._trigger_handlers.append(handler)
                     continue
 
@@ -284,7 +293,7 @@ class QQOfficialButtonsPlugin(Star):
                     handler_module_path=module,
                     handler=handle,
                     event_filters=[],
-                    desc=f"发送按钮组：{preset['name']}",
+                    desc=f"发送菜单：{preset['name']}",
                     extras_configs={"priority": 10},
                 )
                 handler.event_filters = [
@@ -303,6 +312,8 @@ class QQOfficialButtonsPlugin(Star):
         self._register_trigger_commands()
         await self._restore_trigger_permissions()
         await sync_command_configs()
+        # 新启用的事件菜单可能需要订阅更多 QQ 事件。
+        await self.events.bind_available()
 
     async def _restore_trigger_permissions(self) -> None:
         from astrbot.api import sp
@@ -418,13 +429,13 @@ class QQOfficialButtonsPlugin(Star):
         elif action["type"] == "show_preset":
             target = self.storage.get(action["value"])
             if not target or not target["enabled"]:
-                yield event.plain_result("目标按钮组不存在或已停用。")
+                yield event.plain_result("目标菜单不存在或已停用。")
             else:
                 try:
                     await self.sender.send(event, target)
                 except Exception as exc:
-                    logger.exception("[QQ官Bot按钮] 跳转按钮组失败")
-                    yield event.plain_result(f"目标按钮组没发出去：{exc}")
+                    logger.exception("[QQ官Bot按钮] 跳转菜单失败")
+                    yield event.plain_result(f"目标菜单没发出去：{exc}")
         else:
             yield event.plain_result("这个内部动作类型不受支持。")
         event.stop_event()
@@ -486,6 +497,14 @@ class QQOfficialButtonsPlugin(Star):
                     "enable_llm_dynamic_buttons": self.enable_dynamic_buttons,
                     "default_deny_reply": DEFAULT_DENY_REPLY,
                 },
+                "events": [
+                    {
+                        "value": value,
+                        "label": label,
+                        "group": value in GROUP_EVENTS,
+                    }
+                    for value, label in EVENT_LABELS.items()
+                ],
                 "actions": [
                     {
                         "value": "command",
@@ -505,8 +524,8 @@ class QQOfficialButtonsPlugin(Star):
                     },
                     {
                         "value": "show_preset",
-                        "label": "打开另一按钮组",
-                        "hint": "发送另一个按钮组",
+                        "label": "打开另一菜单",
+                        "hint": "发送另一个菜单",
                     },
                     {
                         "value": "callback_text",
@@ -551,10 +570,10 @@ class QQOfficialButtonsPlugin(Star):
             return error_response("请求内容必须是对象", status_code=400)
         preset_id = str(payload.get("id") or "").strip()
         if not preset_id:
-            return error_response("缺少按钮组 ID")
+            return error_response("缺少菜单 ID")
         deleted = await self.storage.delete(preset_id)
         if not deleted:
-            return error_response("按钮组不存在", status_code=404)
+            return error_response("菜单不存在", status_code=404)
         await self._refresh_trigger_commands()
         return json_response({"deleted": True})
 
@@ -565,7 +584,7 @@ class QQOfficialButtonsPlugin(Star):
         preset_id = str(payload.get("id") or "").strip()
         duplicated = await self.storage.duplicate(preset_id)
         if duplicated is None:
-            return error_response("按钮组不存在", status_code=404)
+            return error_response("菜单不存在", status_code=404)
         await self._refresh_trigger_commands()
         return json_response({"preset": duplicated})
 
@@ -589,6 +608,7 @@ class QQOfficialButtonsPlugin(Star):
             star_handlers_registry.remove(handler)
         self._trigger_handlers.clear()
         self.callbacks.unbind()
+        self.events.unbind()
         self.context.registered_web_apis[:] = [
             api
             for api in self.context.registered_web_apis

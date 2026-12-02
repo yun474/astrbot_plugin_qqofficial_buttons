@@ -44,7 +44,7 @@ test("用户占位符用示例显示且不修改正文", () => {
   const container = new Element("div");
   const preset = { content: "{{at}} {{unknown}}" };
   renderMarkdown(container, preset);
-  assert.equal(container.children[0].children[0].textContent, "@发起用户（预览）");
+  assert.equal(container.children[0].children[0].textContent, "@触发者（预览）");
   assert.equal(container.children[0].children[0].className, "qq-tag-preview");
   assert.equal(container.children[0].children[1].textContent, " {{unknown}}");
   assert.equal(preset.content, "{{at}} {{unknown}}");
