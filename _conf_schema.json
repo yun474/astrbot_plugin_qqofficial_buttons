@@ -26,7 +26,7 @@
   },
   "enable_function_buttons": {
     "description": "启用插件功能按钮",
-    "hint": "包括回复固定文字和跳转到另一按钮组。普通指令和链接不受影响。",
+    "hint": "包括回复固定文字和跳转到另一菜单。普通指令和链接不受影响。",
     "type": "bool",
     "default": true
   },
@@ -49,7 +49,7 @@
     "default": false
   },
   "max_rows": {
-    "description": "每个按钮组最大行数",
+    "description": "每个菜单最大行数",
     "hint": "QQ 官方键盘建议不要超过 5 行。",
     "type": "int",
     "default": 5

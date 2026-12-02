@@ -6,6 +6,7 @@ import { createMediaLibrary } from "./media-library.js";
 import { createPanelEditor } from "./panel-editor.js";
 import { createImageSource } from "./image-source.js";
 import { commandMarkdown, imageMarkdown, renderMarkdown } from "./preview.js";
+import { MENU_KINDS, chooseMenuKind, createEventFields, eventSummary, kindOf } from "./event-menu.js";
 
 const bridge = window.AstrBotPluginPage;
 const $ = (selector) => document.querySelector(selector);
@@ -31,7 +32,7 @@ const permissionListOptions = {
 const fields = {
   triggers: createListField($("#preset-triggers"), {
     title: "自定义指令",
-    hint: "以 / 开头，只能包含中英文、数字、下划线和短横线，例如 /菜单。发送这些指令就会弹出这个按钮组。",
+    hint: "以 / 开头，只能包含中英文、数字、下划线和短横线，例如 /菜单。发送这些指令就会弹出这个菜单。",
     placeholder: "/菜单",
     emptyText: "暂无自定义指令",
     maxItems: 20,
@@ -85,6 +86,7 @@ const state = {
   presets: [],
   limits: { max_rows: 5, max_buttons_per_row: 5 },
   actions: [],
+  events: [],
   draft: null,
   originalId: null,
   isNew: false,
@@ -168,17 +170,21 @@ function selectedButton() {
   return state.draft.rows[state.selected.row]?.[state.selected.col] ?? null;
 }
 
-function createPreset() {
-  const id = randomId("menu");
+function createPreset(kind = "general") {
+  const event = kind === "event";
   return {
-    id,
-    name: "新按钮组",
+    id: randomId("menu"),
+    name: event ? "新事件菜单" : "新菜单",
     description: "",
-    content: "请选择：",
+    content: event ? "欢迎 {{at}} 加入！点下面看看能做什么。" : "请选择：",
     image_url: "",
     image_width: 600,
     image_height: 300,
+    kind,
     triggers: [],
+    // 事件菜单默认勾上最常用的成员进群，省得空着保存报错。
+    events: event ? ["member_join"] : [],
+    event_groups: [],
     enabled: true,
     expose_to_llm: false,
     rows: [[createButton()]],
@@ -211,8 +217,10 @@ async function selectPreset(id, options = {}) {
 
 async function beginNewPreset() {
   if (!(await canLeaveDraft())) return;
+  const kind = await chooseMenuKind();
+  if (!kind) return;
   clearPendingImage();
-  state.draft = createPreset();
+  state.draft = createPreset(kind);
   state.originalId = null;
   state.isNew = true;
   state.selected = { row: 0, col: 0 };
@@ -231,12 +239,16 @@ function renderAll() {
   $("#duplicate-preset").disabled = !hasDraft || state.isNew;
   $("#save-preset").disabled = !hasDraft;
   if (!hasDraft) {
-    ui.title.textContent = "选择一个按钮组";
+    $("#page-eyebrow").textContent = "MENU";
+    ui.title.textContent = "选择一个菜单";
     ui.subtitle.textContent = "在左边挑一个，或者新建一份。";
     return;
   }
-  ui.title.textContent = state.draft.name || "未命名按钮组";
-  ui.subtitle.textContent = state.draft.description || "编辑布局、动作和点击权限。";
+  const event = kindOf(state.draft) === "event";
+  $("#page-eyebrow").textContent = event ? "EVENT MENU · 事件菜单" : "MENU · 通用菜单";
+  ui.title.textContent = state.draft.name || "未命名菜单";
+  ui.subtitle.textContent = state.draft.description
+    || (event ? "选择触发事件，编辑自动发送的内容和按钮。" : "编辑布局、动作和点击权限。");
   fillPresetFields();
   renderKeyboard();
   renderInspector();
@@ -251,29 +263,43 @@ function renderList() {
   if (!items.length) {
     const empty = document.createElement("p");
     empty.style.cssText = "padding:12px;color:var(--muted);font-size:12px";
-    empty.textContent = keyword ? "没搜到，换个词试试。" : "还没有按钮组。";
+    empty.textContent = keyword ? "没搜到，换个词试试。" : "还没有菜单。";
     ui.list.append(empty);
     return;
   }
-  for (const preset of items) {
-    const item = document.createElement("button");
-    item.className = `preset-item ${state.originalId === preset.id && !state.isNew ? "active" : ""}`;
-    const icon = document.createElement("span");
-    icon.className = "preset-icon";
-    icon.textContent = "⌘";
-    const copy = document.createElement("span");
-    copy.className = "preset-copy";
-    const name = document.createElement("strong");
-    name.textContent = preset.name;
-    const id = document.createElement("small");
-    id.textContent = preset.id;
-    copy.append(name, id);
-    const dot = document.createElement("span");
-    dot.className = `status-dot ${preset.enabled ? "on" : ""}`;
-    item.append(icon, copy, dot);
-    item.addEventListener("click", () => selectPreset(preset.id));
-    ui.list.append(item);
+  // 有事件菜单时按类型分组显示，只有通用菜单时保持原来的平铺列表。
+  const grouped = items.some((preset) => kindOf(preset) === "event");
+  for (const kind of Object.keys(MENU_KINDS)) {
+    const group = items.filter((preset) => kindOf(preset) === kind);
+    if (!group.length) continue;
+    if (grouped) {
+      const heading = document.createElement("div");
+      heading.className = "preset-group-title";
+      heading.textContent = MENU_KINDS[kind].title;
+      ui.list.append(heading);
+    }
+    for (const preset of group) ui.list.append(presetItem(preset, kind));
   }
+}
+
+function presetItem(preset, kind) {
+  const item = document.createElement("button");
+  item.className = `preset-item ${state.originalId === preset.id && !state.isNew ? "active" : ""}`;
+  const icon = document.createElement("span");
+  icon.className = `preset-icon kind-${kind}`;
+  icon.textContent = MENU_KINDS[kind].icon;
+  const copy = document.createElement("span");
+  copy.className = "preset-copy";
+  const name = document.createElement("strong");
+  name.textContent = preset.name;
+  const detail = document.createElement("small");
+  detail.textContent = kind === "event" ? eventSummary(preset, state.events) : preset.id;
+  copy.append(name, detail);
+  const dot = document.createElement("span");
+  dot.className = `status-dot ${preset.enabled ? "on" : ""}`;
+  item.append(icon, copy, dot);
+  item.addEventListener("click", () => selectPreset(preset.id));
+  return item;
 }
 
 // 旧版菜单的图片单独存放、发送时追加在正文末尾；载入时转成正文里的一行，发送效果不变，之后可自由挪动。
@@ -294,8 +320,41 @@ function fillPresetFields() {
   $("#preset-enabled").checked = state.draft.enabled;
   $("#preset-llm").checked = state.draft.expose_to_llm;
   $("#limit-badge").textContent = `最多 ${state.limits.max_rows} × ${state.limits.max_buttons_per_row}`;
-  $("#usage-command").textContent = state.draft.triggers?.[0] || "请先填写自定义指令";
+  renderKindFields();
   renderMarkdown(ui.messagePreview, state.draft);
+}
+
+// 事件菜单不响应指令、不给 LLM：换成“触发事件”和“生效群”，底部卡片改为说明触发时机。
+function renderKindFields() {
+  const event = kindOf(state.draft) === "event";
+  $("#triggers-block").classList.toggle("hidden", event);
+  $("#preset-llm-wrap").classList.toggle("hidden", event);
+  $("#copy-command").classList.toggle("hidden", event);
+  $("#preset-description").placeholder = event ? "只在管理页显示，方便区分" : "只在管理页和 LLM 工具说明里显示";
+  eventFields.set(state.draft);
+  $("#mention-hint").replaceChildren(
+    "用 ",
+    Object.assign(document.createElement("code"), { textContent: "{{at}}" }),
+    event ? " 艾特触发事件的人（勾选事件时有说明）" : " 艾特发起菜单的用户",
+  );
+  $("#usage-label").textContent = event ? "触发时机" : "聊天中发送";
+  $("#usage-command").textContent = event ? eventUsage() : state.draft.triggers?.[0] || "请先填写自定义指令";
+}
+
+// 群事件和私聊事件分开写，免得加好友看起来也受生效群限制。
+function eventUsage() {
+  if (!state.draft.events.length) return "请先选择触发事件";
+  const isGroup = (value) => state.events.find((item) => item.value === value)?.group;
+  const label = (value) => state.events.find((item) => item.value === value)?.label ?? value;
+  const groupEvents = state.draft.events.filter(isGroup).map(label);
+  const otherEvents = state.draft.events.filter((value) => !isGroup(value)).map(label);
+  const parts = [];
+  if (groupEvents.length) {
+    const scope = state.draft.event_groups.length ? `指定的 ${state.draft.event_groups.length} 个群` : "所有群";
+    parts.push(`${scope}：${groupEvents.join("、")}时`);
+  }
+  if (otherEvents.length) parts.push(`私聊：${otherEvents.join("、")}时`);
+  return `${parts.join("；")}自动发送`;
 }
 
 function renderKeyboard() {
@@ -389,7 +448,7 @@ function updateActionHelp() {
     input: "填入输入框的文字",
     link: "HTTPS 链接",
     send_text: "插件回复的文字",
-    show_preset: "目标按钮组 ID",
+    show_preset: "目标菜单 ID",
     callback_text: "回调后回复的文字",
     callback_preset: "回调后发送的菜单 ID",
     callback_command: "执行的指令及参数",
@@ -596,7 +655,7 @@ async function deletePreset() {
     state.selected = null;
     markSaved();
     renderAll();
-    toast("按钮组已经删除。");
+    toast("菜单已经删除。");
   } catch (error) {
     toast(error.message || "删除失败", true);
   } finally {
@@ -611,7 +670,10 @@ async function duplicatePreset() {
     const result = await bridge.apiPost("preset/duplicate", { id: state.originalId });
     state.presets.push(result.preset);
     selectPreset(result.preset.id, { force: true });
-    toast("复制好啦，新副本已经打开。");
+    // 事件菜单的副本与原菜单绑定相同事件，后端会先停用，避免冲突。
+    toast(kindOf(result.preset) === "event"
+      ? "复制好啦，副本先停用了，改好触发事件或生效群再启用。"
+      : "复制好啦，新副本已经打开。");
   } catch (error) {
     toast(error.message || "复制失败", true);
   } finally {
@@ -635,7 +697,7 @@ async function importPresets(file) {
     const raw = JSON.parse(await file.text());
     const presets = Array.isArray(raw) ? raw : raw.presets;
     if (!Array.isArray(presets)) throw new Error("文件里没有 presets 列表");
-    if (!(await askConfirm(`导入会覆盖现有 ${state.presets.length} 个按钮组，继续吗？`))) return;
+    if (!(await askConfirm(`导入会覆盖现有 ${state.presets.length} 个菜单，继续吗？`))) return;
     setBusy(true);
     const result = await bridge.apiPost("presets/import", { presets });
     state.presets = result.presets;
@@ -644,7 +706,7 @@ async function importPresets(file) {
     state.selected = null;
     markSaved();
     renderAll();
-    toast(`成功导入 ${result.count} 个按钮组。`);
+    toast(`成功导入 ${result.count} 个菜单。`);
   } catch (error) {
     toast(error.message || "导入失败", true);
   } finally {
@@ -663,7 +725,7 @@ const imageSource = createImageSource({
   },
 });
 
-// 只在换到另一个按钮组或插入完成时清空；改名称、ID 等字段会重绘编辑区，但不应丢掉已选的图片。
+// 只在换到另一个菜单或插入完成时清空；改名称、ID 等字段会重绘编辑区，但不应丢掉已选的图片。
 function clearPendingImage() {
   pendingImage = "";
   imageSource.render("");
@@ -680,6 +742,16 @@ const mediaLibrary = createMediaLibrary({
   bots: botStore,
 });
 const panelEditor = createPanelEditor({ bridge, toast, confirm: askConfirm, bots: botStore });
+const eventFields = createEventFields($("#event-fields"), {
+  bridge,
+  bots: botStore,
+  toast,
+  onChange() {
+    markDirty();
+    renderList();
+    renderKindFields();
+  },
+});
 
 function switchView(view) {
   for (const button of document.querySelectorAll(".nav-rail [data-view]")) {
@@ -879,7 +951,7 @@ function bindEvents() {
   $("#insert-image").addEventListener("click", insertImageAtCursor);
   $("#pick-image").addEventListener("click", pickImage);
   $("#insert-mention").addEventListener("click", () => {
-    if (insertAtCursor("{{at}}")) toast("已插入艾特发起用户占位符。");
+    if (insertAtCursor("{{at}}")) toast("已插入艾特占位符。");
   });
   $("#insert-command-tag").addEventListener("click", insertCommandAtCursor);
   $("#command-tag-type").addEventListener("change", (event) => {
@@ -928,6 +1000,8 @@ async function init() {
     state.presets = result.presets ?? [];
     state.limits = { ...state.limits, ...(result.limits ?? {}) };
     state.actions = result.actions ?? [];
+    state.events = result.events ?? [];
+    eventFields.setEvents(state.events);
     bindEvents();
     if (state.presets.length) selectPreset(state.presets[0].id, { force: true });
     else renderAll();

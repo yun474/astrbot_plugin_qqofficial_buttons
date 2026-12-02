@@ -455,3 +455,27 @@ body.save-bar-open .toast { bottom: 88px; }
 .bot-picker-field { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
 .bot-picker-field input { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); background: var(--panel-soft); }
 @media (max-width: 680px) { .bot-picker-form { grid-template-columns: 1fr; } }
+
+/* 菜单类型：新建弹窗、侧边栏分组与事件菜单设置区 */
+.kind-dialog { width: min(100%, 520px); }
+.kind-options { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
+.kind-option { display: grid; justify-items: start; gap: 6px; padding: 16px; text-align: left; border-radius: 14px; }
+.kind-option strong { font-size: 14px; }
+.kind-option small { color: var(--muted); font-size: 12px; line-height: 1.55; }
+.kind-option:hover, .kind-option:focus-visible { border-color: var(--primary); background: var(--primary-soft); }
+.kind-icon { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; background: var(--primary-soft); color: var(--primary); font-size: 17px; }
+.kind-icon.kind-event, .preset-icon.kind-event { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.preset-item.active .preset-icon.kind-event { color: white; background: var(--warn); }
+.preset-group-title { margin: 12px 8px 6px; color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .12em; }
+.preset-group-title:first-child { margin-top: 2px; }
+.event-fields { display: grid; gap: 16px; }
+.event-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.event-chip { display: flex; gap: 9px; align-items: flex-start; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-soft); cursor: pointer; }
+.event-chip.checked { border-color: var(--primary); background: var(--primary-soft); }
+.event-chip input { margin-top: 2px; accent-color: var(--primary); }
+.event-chip > .event-chip-copy { display: grid; gap: 3px; margin: 0; color: var(--text); font-size: 13px; font-weight: 400; }
+.event-chip-copy small { color: var(--muted); font-size: 11px; }
+.event-scope-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.event-scope-head .field-label { margin: 0; }
+.event-scope-hint { display: block; margin-top: 7px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+@media (max-width: 560px) { .kind-options { grid-template-columns: 1fr; } }

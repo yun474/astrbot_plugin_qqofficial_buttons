@@ -24,8 +24,8 @@ function qqPreview(source) {
     node.textContent = input && attrs.show ? decodeCommand(attrs.show) : text;
     node.title = `${input ? "填入输入框" : "直接发送"}：${text}${input && attrs.reference === "true" ? "（引用消息）" : ""}；仅预览，不执行指令`;
   } else if (source === "{{at}}") {
-    node.textContent = "@发起用户（预览）";
-    node.title = "发送时自动获取发起用户的 OpenID";
+    node.textContent = "@触发者（预览）";
+    node.title = "发送时自动获取 OpenID：通用菜单艾特发起菜单的人，事件菜单按事件艾特对应的人";
   } else if (source.startsWith("<qqbot-at-user")) {
     if (!attrs.id) return null;
     node.textContent = `@用户(${attrs.id})`;

@@ -12,6 +12,7 @@ from .models import (
     ButtonValidationError,
     clone_preset,
     default_preset,
+    find_event_conflict,
     normalize_preset,
 )
 
@@ -92,7 +93,7 @@ class ButtonStorage:
             self._check_unique(presets)
         except (OSError, ValueError) as exc:
             raise ButtonValidationError(
-                f"无法加载按钮数据 {self.path}，原文件已保留：{exc}"
+                f"无法加载菜单数据 {self.path}，原文件已保留：{exc}"
             ) from exc
         return {"version": 1, "signing_secret": secret, "presets": presets}
 
@@ -101,7 +102,7 @@ class ButtonStorage:
         ids = [item["id"] for item in presets]
         triggers = [trigger for item in presets for trigger in item["triggers"]]
         if len(ids) != len(set(ids)) or len(triggers) != len(set(triggers)):
-            raise ButtonValidationError("按钮数据包含重复 ID 或自定义指令")
+            raise ButtonValidationError("菜单数据包含重复 ID 或自定义指令")
 
     def _commit(self, presets: list[dict[str, Any]]) -> None:
         data = self._data | {"presets": presets}
@@ -157,6 +158,9 @@ class ButtonStorage:
                     break
             else:
                 presets.append(preset)
+            conflict = find_event_conflict(presets)
+            if conflict:
+                raise ButtonValidationError(conflict)
             self._commit(presets)
         return self.get(preset["id"]) or preset
 
@@ -177,14 +181,17 @@ class ButtonStorage:
 
     async def replace_all(self, raw_presets: Any) -> list[dict[str, Any]]:
         if not isinstance(raw_presets, list):
-            raise ValueError("导入数据必须是按钮组列表")
+            raise ValueError("导入数据必须是菜单列表")
         presets = [self.validate(item) for item in raw_presets]
         ids = [item["id"] for item in presets]
         if len(ids) != len(set(ids)):
-            raise ValueError("导入数据包含重复的按钮组 ID")
+            raise ValueError("导入数据包含重复的菜单 ID")
         triggers = [trigger for item in presets for trigger in item["triggers"]]
         if len(triggers) != len(set(triggers)):
             raise ValueError("导入数据包含重复的自定义指令")
+        conflict = find_event_conflict(presets)
+        if conflict:
+            raise ValueError(conflict)
         async with self._lock:
             self._commit(presets)
         return self.list()
